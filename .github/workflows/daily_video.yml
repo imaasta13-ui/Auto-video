@@ -87,7 +87,8 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add used_topics.txt
             git commit -m "chore: mark used topic after daily YouTube upload"
-            git push
+            git pull --rebase origin main
+          git push
           else
             echo "used_topics.txt me koi badlav nahi hua."
           fi
