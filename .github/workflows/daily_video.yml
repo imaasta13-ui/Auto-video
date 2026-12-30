@@ -1,0 +1,93 @@
+name: Daily Auto YouTube Video (9 AM IST)
+
+on:
+  schedule:
+    # 9:00 AM IST (India Standard Time, UTC+5:30) = 03:30 AM UTC
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Sirf video banao, YouTube par upload mat karo (test mode)'
+        required: false
+        type: boolean
+        default: false
+      topic:
+        description: 'Optional custom topic (khali chhodne par topics.txt se uthaya jayega)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-video-daily
+  cancel-in-progress: false
+
+jobs:
+  make-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Repository checkout karein
+        uses: actions/checkout@v4
+
+      - name: Python 3.12 setup karein
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: System packages install karein (FFmpeg + Hindi Noto font + libraqm)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-core libraqm0 fontconfig
+          fc-cache -fv
+
+      - name: Python packages install karein
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Automatic video banayein aur YouTube par upload karein
+        env:
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_TOKEN: ${{ secrets.YOUTUBE_TOKEN }}
+          YOUTUBE_PRIVACY_STATUS: 'public'
+          TTS_VOICE: 'hi-IN-MadhurNeural'
+          BG_MODE: 'auto'
+        run: |
+          ARGS=()
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          if [ -n "${{ inputs.topic }}" ]; then
+            ARGS+=(--topic "${{ inputs.topic }}")
+          fi
+          python main.py "${ARGS[@]}"
+
+      - name: Generated video preview artifact save karein (3 din)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-video-${{ github.run_number }}
+          path: |
+            output/video.mp4
+            output/script.txt
+            output/metadata.json
+          retention-days: 3
+          if-no-files-found: ignore
+
+      - name: used_topics.txt ko repository me update karein
+        if: success() && inputs.dry_run != true
+        run: |
+          if [ -n "$(git status --porcelain used_topics.txt)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add used_topics.txt
+            git commit -m "chore: mark used topic after daily YouTube upload"
+            git push
+          else
+            echo "used_topics.txt me koi badlav nahi hua."
+          fi

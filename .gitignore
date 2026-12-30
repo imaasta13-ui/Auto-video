@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Generated outputs
+output/
+*.mp4
+*.mp3
+*.wav
+*.tmp
+
+# Local secrets (KABHI BHI GitHub par push na karein!)
+client_secret.json
+token.json
+credentials.json
+.env
