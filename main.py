@@ -111,8 +111,9 @@ def main() -> int:
     audio_path, duration = generate_voice(result.script, OUTPUT_DIR / "voice.mp3")
 
     # 4. Build 1280x720 video with photo + big Hindi title + gentle zoom effect
+    display_title = result.topic if result.topic.endswith("?") else f"{result.topic}?"
     video_path = make_video(
-        topic=result.topic,
+        topic=display_title,
         audio_path=audio_path,
         audio_duration=duration,
         output_video_path=OUTPUT_DIR / "video.mp4",
@@ -123,9 +124,11 @@ def main() -> int:
     metadata = {
         "topic": result.topic,
         "title": result.title,
+        "hook": result.hook,
         "description": result.description,
         "tags": result.tags,
         "script_source": result.source,
+        "safety_line_included": True,
         "word_count": len(result.script.split()),
         "audio_duration_sec": round(duration, 2),
         "video_path": str(video_path),

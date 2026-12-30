@@ -31,13 +31,19 @@ FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
 ]
 
+LATIN_FONT_CANDIDATES = [
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+]
+
 
 def _find_hindi_font() -> str:
     """Pick the best installed bold Devanagari font."""
     for path in FONT_CANDIDATES:
         if Path(path).exists():
             return path
-    # Fallback via fc-match if available
     try:
         res = subprocess.run(
             ["fc-match", "-f", "%{file}", "Noto Sans Devanagari:style=Bold"],
@@ -53,6 +59,96 @@ def _find_hindi_font() -> str:
     raise FileNotFoundError(
         "Hindi font nahi mila. Ubuntu/GitHub Actions me 'fonts-noto-core' install karein."
     )
+
+
+def _find_latin_font(fallback_path: str) -> str:
+    """Pick a matching bold Latin font for MCB, RCCB, AC, LED, 1.5mm, etc."""
+    for path in LATIN_FONT_CANDIDATES:
+        if Path(path).exists():
+            return path
+    try:
+        res = subprocess.run(
+            ["fc-match", "-f", "%{file}", "Noto Sans:style=Bold"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        candidate = res.stdout.strip()
+        if candidate and Path(candidate).exists():
+            return candidate
+    except Exception:
+        pass
+    return fallback_path
+
+
+def _is_devanagari_char(ch: str) -> bool:
+    """Return True for Devanagari block characters (including nukta/danda/matras)."""
+    code = ord(ch)
+    return (0x0900 <= code <= 0x097F) or (0xA8E0 <= code <= 0xA8FF) or ch in ("\u200c", "\u200d")
+
+
+def _split_script_runs(text: str) -> List[tuple[str, bool]]:
+    """Split text into contiguous (segment, is_devanagari) runs."""
+    if not text:
+        return []
+    runs: List[tuple[str, bool]] = []
+    cur_chars = [text[0]]
+    cur_is_deva = _is_devanagari_char(text[0])
+    for ch in text[1:]:
+        is_deva = _is_devanagari_char(ch)
+        if ch == " ":
+            # Keep spaces attached to the current run for clean shaping/spacing.
+            cur_chars.append(ch)
+        elif is_deva == cur_is_deva:
+            cur_chars.append(ch)
+        else:
+            runs.append(("".join(cur_chars), cur_is_deva))
+            cur_chars = [ch]
+            cur_is_deva = is_deva
+    runs.append(("".join(cur_chars), cur_is_deva))
+    return runs
+
+
+def _measure_mixed_width(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    deva_font: ImageFont.FreeTypeFont,
+    latin_font: ImageFont.FreeTypeFont,
+) -> float:
+    """Measure advance width of mixed Hindi + English text accurately."""
+    total = 0.0
+    for seg, is_deva in _split_script_runs(text):
+        font = deva_font if is_deva else latin_font
+        total += draw.textlength(seg, font=font)
+    return total
+
+
+def _draw_mixed_centered(
+    draw: ImageDraw.ImageDraw,
+    center_x: int,
+    baseline_y: int,
+    text: str,
+    deva_font: ImageFont.FreeTypeFont,
+    latin_font: ImageFont.FreeTypeFont,
+    fill: tuple,
+    stroke_width: int = 0,
+    stroke_fill: tuple | None = None,
+) -> None:
+    """Draw mixed Devanagari + Latin text centered horizontally on a shared baseline."""
+    total_w = _measure_mixed_width(draw, text, deva_font, latin_font)
+    x = center_x - total_w / 2.0
+    for seg, is_deva in _split_script_runs(text):
+        font = deva_font if is_deva else latin_font
+        draw.text(
+            (x, baseline_y),
+            seg,
+            font=font,
+            fill=fill,
+            stroke_width=stroke_width,
+            stroke_fill=stroke_fill,
+            anchor="ls",
+        )
+        x += draw.textlength(seg, font=font)
 
 
 def _cover_crop(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
@@ -202,10 +298,11 @@ def prepare_background_image(
 def _wrap_text(
     draw: ImageDraw.ImageDraw,
     text: str,
-    font: ImageFont.FreeTypeFont,
+    deva_font: ImageFont.FreeTypeFont,
+    latin_font: ImageFont.FreeTypeFont,
     max_width: int,
 ) -> List[str]:
-    """Word-wrap Hindi text to fit inside max_width pixels."""
+    """Word-wrap mixed Hindi + English text to fit inside max_width pixels."""
     words = text.split()
     if not words:
         return []
@@ -213,8 +310,7 @@ def _wrap_text(
     current = words[0]
     for word in words[1:]:
         candidate = f"{current} {word}"
-        bbox = draw.textbbox((0, 0), candidate, font=font)
-        if (bbox[2] - bbox[0]) <= max_width:
+        if _measure_mixed_width(draw, candidate, deva_font, latin_font) <= max_width:
             current = candidate
         else:
             lines.append(current)
@@ -226,8 +322,12 @@ def _wrap_text(
 def create_title_overlay(title_text: str, output_path: Path) -> Path:
     """Create a transparent 1280x720 PNG with dark scrim and big crisp Hindi title."""
     font_path = _find_hindi_font()
+    latin_font_path = _find_latin_font(font_path)
     has_raqm = features.check("raqm")
-    print(f"[Video] Font: {Path(font_path).name} | Devanagari shaping (raqm): {has_raqm}")
+    print(
+        f"[Video] Fonts: {Path(font_path).name} + {Path(latin_font_path).name} "
+        f"| Devanagari shaping (raqm): {has_raqm}"
+    )
 
     overlay = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
@@ -251,10 +351,11 @@ def create_title_overlay(title_text: str, output_path: Path) -> Path:
     draw.rectangle([(0, VIDEO_HEIGHT - 8), (VIDEO_WIDTH, VIDEO_HEIGHT)], fill=gold)
 
     # Small category pill / channel label above title
-    badge_text = os.getenv("VIDEO_BADGE", "रोचक हिंदी जानकारी").strip()
-    badge_font = ImageFont.truetype(font_path, 30)
-    b_bbox = draw.textbbox((0, 0), badge_text, font=badge_font)
-    bw = b_bbox[2] - b_bbox[0]
+    badge_text = os.getenv("VIDEO_BADGE", "इलेक्ट्रीशियन टिप्स").strip()
+    badge_deva = ImageFont.truetype(font_path, 30)
+    badge_latin = ImageFont.truetype(latin_font_path, 28)
+    bw = int(_measure_mixed_width(draw, badge_text, badge_deva, badge_latin))
+    b_bbox = draw.textbbox((0, 0), "क", font=badge_deva)
     bh = b_bbox[3] - b_bbox[1]
     pad_x, pad_y = 28, 12
     pill_x0 = (VIDEO_WIDTH - bw) // 2 - pad_x
@@ -266,86 +367,122 @@ def create_title_overlay(title_text: str, output_path: Path) -> Path:
         radius=26,
         fill=(255, 184, 36, 235),
     )
-    draw.text(
-        (VIDEO_WIDTH // 2, pill_y0 + pad_y - b_bbox[1]),
+    _draw_mixed_centered(
+        draw,
+        VIDEO_WIDTH // 2,
+        pill_y0 + pad_y + badge_deva.getmetrics()[0] - 8,
         badge_text,
-        font=badge_font,
+        badge_deva,
+        badge_latin,
         fill=(15, 20, 35, 255),
-        anchor="ma",
     )
 
     # Auto-size big Hindi title (fits max 3 lines cleanly inside safe margins)
     max_text_width = int(VIDEO_WIDTH * 0.84)
-    chosen_font = None
+    chosen_deva = None
+    chosen_latin = None
+    chosen_size = 42
     lines: List[str] = []
     line_spacing = 24
     for size in (86, 78, 70, 64, 58, 52, 46):
-        f = ImageFont.truetype(font_path, size)
-        wrapped = _wrap_text(draw, title_text.strip(), f, max_text_width)
+        df = ImageFont.truetype(font_path, size)
+        lf = ImageFont.truetype(latin_font_path, int(round(size * 0.94)))
+        wrapped = _wrap_text(draw, title_text.strip(), df, lf, max_text_width)
         line_h = int(size * 1.25)
         total_h = len(wrapped) * line_h + max(0, len(wrapped) - 1) * (line_spacing // 2)
         if len(wrapped) <= 3 and total_h <= 340:
-            chosen_font = f
+            chosen_deva = df
+            chosen_latin = lf
+            chosen_size = size
             lines = wrapped
             line_spacing = int(size * 0.28)
             break
 
-    if chosen_font is None:
-        chosen_font = ImageFont.truetype(font_path, 42)
-        lines = _wrap_text(draw, title_text.strip(), chosen_font, max_text_width)[:4]
+    if chosen_deva is None or chosen_latin is None:
+        chosen_size = 42
+        chosen_deva = ImageFont.truetype(font_path, chosen_size)
+        chosen_latin = ImageFont.truetype(latin_font_path, int(round(chosen_size * 0.94)))
+        lines = _wrap_text(draw, title_text.strip(), chosen_deva, chosen_latin, max_text_width)[:4]
         line_spacing = 14
 
-    # Measure total block height accurately using font metrics
-    line_heights = []
-    line_tops = []
+    ascent, descent = chosen_deva.getmetrics()
+    line_height = int(chosen_size * 1.15)
+    total_block_h = line_height * len(lines) + line_spacing * max(0, len(lines) - 1)
+    y_cursor = int((VIDEO_HEIGHT - total_block_h) / 2) + 12
+
     for line in lines:
-        lb = draw.textbbox((0, 0), line, font=chosen_font)
-        line_tops.append(lb[1])
-        line_heights.append(lb[3] - lb[1])
-
-    total_block_h = sum(line_heights) + line_spacing * max(0, len(lines) - 1)
-    y_cursor = int((VIDEO_HEIGHT - total_block_h) / 2) + 28
-
-    for idx, line in enumerate(lines):
-        y_draw = y_cursor - line_tops[idx]
+        baseline_y = y_cursor + int(ascent * 0.85)
         # Soft drop shadow
-        draw.text(
-            (VIDEO_WIDTH // 2 + 4, y_draw + 6),
+        _draw_mixed_centered(
+            draw,
+            VIDEO_WIDTH // 2 + 4,
+            baseline_y + 6,
             line,
-            font=chosen_font,
+            chosen_deva,
+            chosen_latin,
             fill=(0, 0, 0, 210),
-            anchor="ma",
         )
         # Main bold crisp white text with subtle dark stroke
-        draw.text(
-            (VIDEO_WIDTH // 2, y_draw),
+        _draw_mixed_centered(
+            draw,
+            VIDEO_WIDTH // 2,
+            baseline_y,
             line,
-            font=chosen_font,
+            chosen_deva,
+            chosen_latin,
             fill=(255, 255, 255, 255),
             stroke_width=3,
             stroke_fill=(10, 14, 24, 240),
-            anchor="ma",
         )
-        y_cursor += line_heights[idx] + line_spacing
+        y_cursor += line_height + line_spacing
+
 
     # Clean golden accent divider line below title
     line_w = 240
-    bar_y = min(VIDEO_HEIGHT - 110, y_cursor + 18)
+    bar_y = min(VIDEO_HEIGHT - 140, y_cursor + 18)
     draw.rounded_rectangle(
         [(VIDEO_WIDTH // 2 - line_w // 2, bar_y), (VIDEO_WIDTH // 2 + line_w // 2, bar_y + 7)],
         radius=4,
         fill=gold,
     )
 
-    # Optional small channel watermark at bottom
+    # Mandatory bottom safety reminder pill on every video
+    safety_text = os.getenv(
+        "VIDEO_SAFETY_TEXT",
+        "बिजली का काम करने से पहले मेन स्विच बंद करें",
+    ).strip()
+    if safety_text:
+        s_font = ImageFont.truetype(font_path, 26)
+        s_bbox = draw.textbbox((0, 0), safety_text, font=s_font)
+        sw = s_bbox[2] - s_bbox[0]
+        sh = s_bbox[3] - s_bbox[1]
+        spad_x, spad_y = 26, 10
+        sy0 = VIDEO_HEIGHT - 88
+        sy1 = sy0 + sh + spad_y * 2
+        draw.rounded_rectangle(
+            [(VIDEO_WIDTH // 2 - sw // 2 - spad_x, sy0), (VIDEO_WIDTH // 2 + sw // 2 + spad_x, sy1)],
+            radius=20,
+            fill=(18, 22, 34, 210),
+            outline=(255, 199, 64, 200),
+            width=2,
+        )
+        draw.text(
+            (VIDEO_WIDTH // 2, sy0 + spad_y - s_bbox[1]),
+            safety_text,
+            font=s_font,
+            fill=(255, 218, 102, 255),
+            anchor="ma",
+        )
+
+    # Optional small channel watermark
     channel_name = os.getenv("CHANNEL_NAME", "").strip()
     if channel_name:
-        wm_font = ImageFont.truetype(font_path, 26)
+        wm_font = ImageFont.truetype(font_path, 22)
         draw.text(
-            (VIDEO_WIDTH // 2, VIDEO_HEIGHT - 60),
+            (VIDEO_WIDTH // 2, VIDEO_HEIGHT - 112),
             channel_name,
             font=wm_font,
-            fill=(235, 240, 250, 210),
+            fill=(235, 240, 250, 215),
             anchor="mm",
         )
 

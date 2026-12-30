@@ -1,353 +1,580 @@
-"""Free Hindi script generator (no paid API required).
+"""Free Hindi electrician educational script generator (no paid API required).
 
-Strategy:
-1. Try Hindi Wikipedia search & extract API (100% free, no API key) to get
-   accurate Hindi facts about the topic AND an optional topic image URL.
-2. Clean the text and shape it into a natural ~40-second Hindi YouTube script
-   (Hook + Factual Body + Like/Subscribe Outro, targeting ~85-105 words).
-3. If Hindi Wikipedia has no matching article or network is unavailable, fall
-   back to a rich, category-aware built-in Hindi script generator so the daily
-   automation always succeeds without any paid API.
+Format for every video:
+1. First ~3 seconds : Direct question (hook)
+2. Middle (~28 sec) : Simple, accurate Hindi explanation for common people & new electricians
+3. Ending (~9 sec)  : Practical safety tip + mandatory line:
+                      "बिजली का काम करने से पहले मेन स्विच बंद करें।"
+
+All 30 topics in topics.txt have dedicated, technically accurate Hindi scripts.
+Any new custom topic added later automatically uses the same Q&A + safety format.
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
 import requests
 
-USER_AGENT = "AutoVideoHindiBot/1.0 (https://github.com/imaasta13-ui/Auto-video)"
-HI_WIKI_API = "https://hi.wikipedia.org/w/api.php"
-REQUEST_TIMEOUT = 15
+USER_AGENT = "AutoVideoElectricianBot/1.0 (https://github.com/imaasta13-ui/Auto-video)"
+EN_WIKI_API = "https://en.wikipedia.org/w/api.php"
+REQUEST_TIMEOUT = 12
 
-# Measured with edge-tts hi-IN-MadhurNeural at default rate (~2.18 words/sec):
-# 89 words ~= 40.6 seconds. Target ~76-92 words for ~35-42 second narration.
-TARGET_MIN_WORDS = 76
-TARGET_MAX_WORDS = 92
+MANDATORY_SAFETY_LINE = "बिजली का काम करने से पहले मेन स्विच बंद करें।"
 
 
 @dataclass
 class ScriptResult:
     topic: str
     title: str
+    hook: str
     script: str
     description: str
     tags: List[str] = field(default_factory=list)
     image_url: Optional[str] = None
-    source: str = "template"
+    source: str = "electrician_library"
 
 
-def _clean_text(text: str) -> str:
-    """Remove wiki artifacts, bracketed pronunciations, and normalize spaces."""
-    # Remove parenthetical blocks (often English/IPA pronunciations in Hindi wiki)
-    text = re.sub(r"\([^)]{0,120}\)", " ", text)
-    text = re.sub(r"\[[^\]]*\]", " ", text)
-    # Remove leftover wiki punctuation/formatting symbols
-    text = re.sub(r"[=*_`~#<>|{}\\]", " ", text)
-    text = re.sub(r"\s+([।.,!?;:])", r"\1", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
+# Each entry: title (Hindi), hook (3-sec sawal), answer (asaan Hindi jawab),
+# safety_tip (practical tip), wiki_query (optional English query for relevant photo).
+ELECTRICIAN_SCRIPTS: Dict[str, Dict[str, str]] = {
+    "MCB बार बार क्यों गिरता है": {
+        "title": "MCB बार बार क्यों गिरता है? असली वजह",
+        "hook": "क्या आपके घर का MCB भी बार बार गिर जाता है?",
+        "answer": (
+            "इसके तीन मुख्य कारण होते हैं। पहला है ओवरलोड, यानी एक ही लाइन पर ज़्यादा भारी उपकरण चलना। "
+            "दूसरा है शॉर्ट सर्किट, जहाँ फेज़ और न्यूट्रल वायर आपस में जुड़ जाती हैं। "
+            "तीसरा कारण खराब या ढीला MCB हो सकता है, जो सामान्य लोड पर भी ट्रिप हो जाता है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: MCB बार बार गिरे तो उसे जबरन बार बार चालू न करें, पहले उपकरण बंद करके कारण जांचें।"
+        ),
+        "wiki_query": "Miniature circuit breaker",
+    },
+    "घर में अर्थिंग क्यों ज़रूरी है": {
+        "title": "घर में अर्थिंग क्यों ज़रूरी है? जानिए सही वजह",
+        "hook": "घर में अर्थिंग लगवाना आख़िर इतना ज़रूरी क्यों होता है?",
+        "answer": (
+            "जब फ्रिज, गीज़र या वॉशिंग मशीन जैसे उपकरणों की बॉडी में करंट लीक होता है, "
+            "तो अर्थिंग उस खतरनाक करंट को सीधे ज़मीन में भेज देती है। "
+            "इससे इंसान को बिजली का झटका लगने और उपकरण खराब होने का खतरा बहुत कम हो जाता है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: साल में एक बार अर्थिंग की जांच और सूखी मिट्टी में पानी डालना ज़रूरी है।"
+        ),
+        "wiki_query": "Earthing system",
+    },
+    "1.5mm और 2.5mm वायर में फर्क": {
+        "title": "1.5mm और 2.5mm वायर में फर्क क्या है? आसान समझ",
+        "hook": "1.5mm और 2.5mm वायर में असली फर्क क्या होता है?",
+        "answer": (
+            "फर्क दोनों की करंट सहने की क्षमता का है। "
+            "1.5mm वायर लाइट, पंखे और टीवी जैसे हल्के लोड के लिए लगाई जाती है, यह करीब दस से बारह एम्पियर संभालती है। "
+            "वहीं 2.5mm वायर ज़्यादा मोटी होती है और फ्रिज, वॉशिंग मशीन या पावर सॉकेट के लिए सही रहती है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: भारी उपकरण में कभी पतली वायर न लगाएं, वरना वायर गर्म होकर जल सकती है।"
+        ),
+        "wiki_query": "Electrical wiring",
+    },
+    "इन्वर्टर बैटरी में पानी कब डालें": {
+        "title": "इन्वर्टर बैटरी में पानी कब डालें? सही तरीका जानें",
+        "hook": "इन्वर्टर की बैटरी में पानी कब और कौन सा डालना चाहिए?",
+        "answer": (
+            "हर दो से तीन महीने में बैटरी का वॉटर लेवल इंडिकेटर ज़रूर देखें। "
+            "जैसे ही लेवल लाल निशान से नीचे जाए, उसमें सिर्फ़ डिस्टिल्ड वॉटर ही डालें। "
+            "नल का पानी या तेज़ाब डालने से बैटरी की प्लेटें खराब हो जाती हैं और बैकअप कम हो जाता है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: पानी डालते समय चश्मा और रबर के दस्ताने पहनें, और बैटरी को ओवरफिल न करें।"
+        ),
+        "wiki_query": "Lead-acid battery",
+    },
+    "RCCB क्या होता है": {
+        "title": "RCCB क्या होता है और जान कैसे बचाता है?",
+        "hook": "क्या आप जानते हैं RCCB आपकी जान कैसे बचाता है?",
+        "answer": (
+            "RCCB का मतलब है रेज़िडुअल करंट सर्किट ब्रेकर। "
+            "यह फेज़ से जाने वाले और न्यूट्रल से लौटने वाले करंट को लगातार मापता है। "
+            "अगर कहीं भी करंट लीक हो या किसी इंसान को झटका लगे, तो यह पल भर में बिजली काट देता है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: घर में तीस मिलीएम्पियर का RCCB लगाएं और महीने में उसका टेस्ट बटन दबाकर जांचें।"
+        ),
+        "wiki_query": "Residual-current device",
+    },
+    "पंखा धीरे क्यों चलता है": {
+        "title": "पंखा धीरे क्यों चलता है? 3 असली कारण",
+        "hook": "आपका छत का पंखा अचानक धीरे क्यों चलने लगा है?",
+        "answer": (
+            "ज़्यादातर मामलों में इसकी सबसे बड़ी वजह खराब या कमज़ोर कंडेंसर यानी कैपेसिटर होता है। "
+            "इसके अलावा कम वोल्टेज, रेगुलेटर की खराबी, या पंखे की बेयरिंग सूखने से भी स्पीड कम हो जाती है। "
+            "सही मान का नया कैपेसिटर बदलने से पंखा फिर तेज़ चलने लगता है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: पंखे या कैपेसिटर को छूने से पहले सप्लाई काटकर कैपेसिटर डिस्चार्ज ज़रूर करें।"
+        ),
+        "wiki_query": "Ceiling fan",
+    },
+    "बिजली का बिल कम कैसे करें": {
+        "title": "बिजली का बिल कम कैसे करें? आसान इलेक्ट्रीशियन टिप्स",
+        "hook": "घर का बिजली का बिल हर महीने कैसे कम करें?",
+        "answer": (
+            "सबसे पहले पुराने बल्ब हटाकर LED बल्ब और पांच स्टार रेटिंग वाले उपकरण इस्तेमाल करें। "
+            "AC को चौबीस डिग्री पर चलाएं और कमरे से बाहर निकलते ही लाइट व पंखा बंद कर दें। "
+            "ढीले कनेक्शन और खराब अर्थिंग भी बिजली बर्बाद करते हैं, इसलिए उनकी जांच कराते रहें।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: टीवी और चार्जर को सिर्फ़ रिमोट से नहीं, स्विच बोर्ड से बंद करने की आदत डालें।"
+        ),
+        "wiki_query": "Electricity meter",
+    },
+    "स्विच बोर्ड में स्पार्क क्यों आता है": {
+        "title": "स्विच बोर्ड में स्पार्क क्यों आता है? बड़ा खतरा जानें",
+        "hook": "स्विच बोर्ड या सॉकेट में अचानक स्पार्क क्यों आने लगता है?",
+        "answer": (
+            "स्पार्क की सबसे आम वजह ढीले स्क्रू या ढीला वायर कनेक्शन होता है। "
+            "जब वायर ठीक से कसी नहीं होती या प्लग ढीला बैठता है, तो वहाँ बिजली चिंगारी पैदा करती है और गर्मी बढ़ती है। "
+            "ओवरलोड और पुराने जले हुए स्विच से भी स्पार्क आता है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: स्पार्क या जलने की बदबू आए तो बोर्ड को तुरंत बंद करके जली हुई स्विच बदलवाएं।"
+        ),
+        "wiki_query": "Light switch",
+    },
+    "फेज़ और न्यूट्रल वायर की पहचान कैसे करें": {
+        "title": "फेज़ और न्यूट्रल वायर की पहचान कैसे करें? सही तरीका",
+        "hook": "फेज़ और न्यूट्रल वायर को सही तरीके से कैसे पहचानें?",
+        "answer": (
+            "हाउस वायरिंग में आम तौर पर लाल, पीली या नीली वायर फेज़ होती है, और काली वायर न्यूट्रल होती है। "
+            "लेकिन कभी सिर्फ़ रंग पर भरोसा न करें, हमेशा अच्छे लाइन टेस्टर से चेक करें। "
+            "फेज़ वायर पर टेस्टर की बत्ती जलती है, जबकि न्यूट्रल पर बत्ती नहीं जलती।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: टेस्टर से चेक करते समय चप्पल पहनें और कभी नंगे तार को हाथ से न छुएं।"
+        ),
+        "wiki_query": "Test light",
+    },
+    "MCB और RCCB में क्या अंतर है": {
+        "title": "MCB और RCCB में क्या अंतर है? सरल हिंदी में समझें",
+        "hook": "MCB और RCCB में असल अंतर क्या होता है?",
+        "answer": (
+            "MCB आपके घर की वायर और उपकरणों को ओवरलोड और शॉर्ट सर्किट से बचाता है, "
+            "ताकि आग न लगे। जबकि RCCB इंसान को करंट लगने और अर्थ लीकेज से बचाता है। "
+            "पूरी सुरक्षा के लिए हर घर के बोर्ड में MCB और RCCB दोनों का होना ज़रूरी है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: बोर्ड में कभी भी केवल एक MCB लगाकर पूरी सुरक्षा का भरोसा न करें।"
+        ),
+        "wiki_query": "Circuit breaker",
+    },
+    "B टाइप और C टाइप MCB में फर्क": {
+        "title": "B टाइप और C टाइप MCB में फर्क क्या है? कहाँ लगाएं",
+        "hook": "B टाइप और C टाइप MCB में क्या फर्क होता है?",
+        "answer": (
+            "B टाइप MCB हल्के ओवरलोड पर जल्दी ट्रिप हो जाती है, इसलिए यह लाइट, पंखे और घरेलू लोड के लिए अच्छी है। "
+            "C टाइप MCB शुरुआत का तेज़ करंट थोड़ा झेल सकती है, इसलिए यह AC, पानी की मोटर, "
+            "और गीज़र जैसे भारी उपकरणों में लगाई जाती है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: हमेशा लोड के हिसाब से सही टाइप का MCB चुनें, गलत रेटिंग से सुरक्षा नहीं मिलती।"
+        ),
+        "wiki_query": "Circuit breaker",
+    },
+    "घर के लिए कितने एम्पियर का MCB लगाएं": {
+        "title": "घर के लिए कितने एम्पियर का MCB लगाएं? सही चार्ट",
+        "hook": "घर के अलग अलग लोड के लिए कितने एम्पियर का MCB सही है?",
+        "answer": (
+            "लाइट और पंखे के सर्किट के लिए छह या दस एम्पियर का MCB काफ़ी होता है। "
+            "पावर सॉकेट और गीज़र के लिए सोलह से बीस एम्पियर, और AC के लिए बीस से पच्चीस एम्पियर सही रहता है। "
+            "पूरे घर का मेन MCB लोड के अनुसार बत्तीस या चालीस एम्पियर लगाया जाता है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: सिर्फ़ वायर बचाने के लिए कभी भी क्षमता से बड़ा MCB न लगाएं।"
+        ),
+        "wiki_query": "Distribution board",
+    },
+    "टेस्टर से करंट कैसे चेक करें": {
+        "title": "टेस्टर से करंट कैसे चेक करें? नए इलेक्ट्रीशियन सीखें",
+        "hook": "नए इलेक्ट्रीशियन लाइन टेस्टर से सही जांच कैसे करें?",
+        "answer": (
+            "सबसे पहले टेस्टर को सही तरीके से पकड़ें और पीछे के मेटल कैप पर उंगली रखें। "
+            "जब नोक को सॉकेट के दाईं तरफ फेज़ वाले छेद में लगाया जाता है, तो बल्ब जलता है। "
+            "हमेशा काम शुरू करने से पहले टेस्टर को किसी चालू सॉकेट पर चेक कर लें।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: भीगे हुए, टूटे हुए या सस्ते टेस्टर का इस्तेमाल बिल्कुल न करें।"
+        ),
+        "wiki_query": "Test light",
+    },
+    "मल्टीमीटर से AC वोल्टेज कैसे नापें": {
+        "title": "मल्टीमीटर से AC वोल्टेज कैसे नापें? आसान तरीका",
+        "hook": "मल्टीमीटर से घर का AC वोल्टेज सही कैसे नापें?",
+        "answer": (
+            "सबसे पहले डायल को V~ यानी AC वोल्टेज के 600 या 750 वाले निशान पर सेट करें। "
+            "काली प्रॉब को COM में और लाल प्रॉब को V वाले छेद में लगाएं। "
+            "अब दोनों नोकों को सॉकेट के फेज़ और न्यूट्रल में लगाकर स्क्रीन पर करीब दो सौ तीस वोल्ट देखें।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: वोल्टेज नापते समय डायल को कभी भी एम्पियर या कंटिन्यूटी मोड पर न छोड़ें।"
+        ),
+        "wiki_query": "Multimeter",
+    },
+    "AC के लिए कितने mm की वायर लगाएं": {
+        "title": "AC के लिए कितने mm की वायर लगाएं? सही साइज़ जानें",
+        "hook": "1.5 टन AC के लिए कितने mm की वायर लगानी चाहिए?",
+        "answer": (
+            "1 टन और 1.5 टन AC के लिए कम से कम 2.5mm या 4mm कॉपर वायर इस्तेमाल करनी चाहिए। "
+            "अगर AC बोर्ड से बहुत दूर लगा है या दो टन का है, तो 4mm वायर ही सबसे सुरक्षित है। "
+            "साथ में AC के लिए अलग सोलह से पच्चीस एम्पियर का MCB भी ज़रूर लगाएं।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: AC कभी भी सामान्य छह एम्पियर स्विच बोर्ड या लोकल एक्सटेंशन पर न चलाएं।"
+        ),
+        "wiki_query": "Air conditioning",
+    },
+    "गीज़र में करंट क्यों आने लगता है": {
+        "title": "गीज़र में करंट क्यों आने लगता है? खतरनाक वजह जानें",
+        "hook": "गीज़र चालू करते समय नल या पानी में करंट क्यों आता है?",
+        "answer": (
+            "यह ज़्यादातर गीज़र के हीटिंग एलिमेंट खराब होने या अंदर की वायर कटकर बॉडी से छूने पर होता है। "
+            "अगर घर में सही अर्थिंग और RCCB नहीं है, तो यही करंट नल और पानी तक पहुँच जाता है, "
+            "जो बहुत ही खतरनाक हो सकता है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: नहाने से पहले गीज़र का स्विच बंद कर दें और उसकी बॉडी की तुरंत जांच कराएं।"
+        ),
+        "wiki_query": "Water heating",
+    },
+    "शॉर्ट सर्किट और ओवरलोड में क्या अंतर है": {
+        "title": "शॉर्ट सर्किट और ओवरलोड में क्या अंतर है? आसान समझ",
+        "hook": "शॉर्ट सर्किट और ओवरलोड में असल फर्क क्या है?",
+        "answer": (
+            "जब एक ही तार या सॉकेट पर क्षमता से ज़्यादा उपकरण चल जाएं, तो उसे ओवरलोड कहते हैं, "
+            "जिससे वायर धीरे धीरे गर्म होती है। वहीं जब फेज़ और न्यूट्रल वायर सीधे आपस में टकरा जाएं, "
+            "तो तेज़ चिंगारी के साथ बहुत बड़ा करंट बहता है — इसे शॉर्ट सर्किट कहते हैं।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: एक ही मल्टी-प्लग में हीटर, प्रेस और आयरन जैसे भारी उपकरण साथ न चलाएं।"
+        ),
+        "wiki_query": "Short circuit",
+    },
+    "घर में वोल्टेज कम ज्यादा हो तो क्या करें": {
+        "title": "घर में वोल्टेज कम ज्यादा हो तो क्या करें? सही समाधान",
+        "hook": "घर में बार बार वोल्टेज कम या ज़्यादा हो तो क्या करें?",
+        "answer": (
+            "सबसे पहले चेक करें कि दिक्कत सिर्फ़ आपके घर में है या पड़ोसियों के यहाँ भी। "
+            "अगर सिर्फ़ आपके घर में हो, तो मेन बोर्ड का न्यूट्रल या फेज़ कनेक्शन ढीला हो सकता है। "
+            "बाहर की सप्लाई खराब होने पर मेन लाइन स्टेबलाइज़र लगाएं और बिजली विभाग को शिकायत दें।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: तेज़ या बहुत कम वोल्टेज में फ्रिज और AC तुरंत बंद रखें ताकि मोटर न जले।"
+        ),
+        "wiki_query": "Voltage regulator",
+    },
+    "LED बल्ब बार बार क्यों खराब होता है": {
+        "title": "LED बल्ब बार बार क्यों खराब होता है? असली कारण",
+        "hook": "अच्छी कंपनी का LED बल्ब भी बार बार क्यों फ्यूज़ होता है?",
+        "answer": (
+            "इसकी मुख्य वजह तेज़ वोल्टेज उछाल, होल्डर का ढीला कनेक्शन, या ज़्यादा गर्मी होती है। "
+            "जब बंद शेड या सील वाले कवर में बल्ब लगाते हैं, तो उसकी गर्मी बाहर नहीं निकलती "
+            "और अंदर का ड्राइवर सर्किट जल्दी खराब हो जाता है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: ढीले या जले हुए होल्डर में नया बल्ब न लगाएं और हमेशा ISI मार्क वाला बल्ब लें।"
+        ),
+        "wiki_query": "LED lamp",
+    },
+    "कंडेंसर खराब होने पर पंखे में क्या होता है": {
+        "title": "कंडेंसर खराब होने पर पंखे में क्या होता है? पहचानें",
+        "hook": "कैसे पहचानें कि आपके पंखे का कंडेंसर खराब हो गया है?",
+        "answer": (
+            "जब कंडेंसर कमज़ोर या खराब होता है, तो पंखा बहुत धीरे घूमता है या हाथ से धक्का देने पर ही चलता है। "
+            "कई बार पंखे से केवल हम्म जैसी आवाज़ आती है पर वह घूमता नहीं। "
+            "आम छत के पंखे में सवा दो से ढाई माइक्रोफैरड का कंडेंसर सही होता है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: स्पीड बढ़ाने के चक्कर में ज़्यादा पावर का कंडेंसर न लगाएं, वरना वाइंडिंग जल जाएगी।"
+        ),
+        "wiki_query": "Capacitor",
+    },
+    "टू-वे स्विच वायरिंग कैसे काम करती है": {
+        "title": "टू-वे स्विच वायरिंग कैसे काम करती है? आसान भाषा में",
+        "hook": "सीढ़ियों की लाइट को दो स्विच से कैसे कंट्रोल करते हैं?",
+        "answer": (
+            "इसमें दो खास टू-वे स्विच इस्तेमाल होते हैं, जिनमें पीछे तीन टर्मिनल होते हैं। "
+            "दोनों स्विच के ऊपर और नीचे वाले पिन आपस में जुड़े होते हैं। "
+            "एक स्विच के बीच में फेज़ दिया जाता है और दूसरे के बीच से बल्ब तक वायर जाती है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: कनेक्शन जोड़ने के बाद सभी स्क्रू अच्छी तरह कसें और खुला तार टेप से ढकें।"
+        ),
+        "wiki_query": "Multiway switching",
+    },
+    "थ्री पिन प्लग का ऊपर वाला पिन मोटा क्यों होता है": {
+        "title": "थ्री पिन प्लग का ऊपर वाला पिन मोटा क्यों होता है? वजह",
+        "hook": "थ्री पिन प्लग का ऊपर वाला पिन लंबा और मोटा क्यों होता है?",
+        "answer": (
+            "वह ऊपर वाला पिन अर्थिंग का होता है। लंबा होने से प्लग लगाते समय वह सबसे पहले जुड़ता है "
+            "और निकालते समय सबसे आख़िर में हटता है, ताकि सुरक्षा बनी रहे। "
+            "मोटा होने से उसका रेज़िस्टेंस कम रहता है और लीक करंट आसानी से ज़मीन में चला जाता है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: भारी उपकरणों में कभी टू-पिन प्लग या अर्थिंग पिन तोड़कर इस्तेमाल न करें।"
+        ),
+        "wiki_query": "AC power plugs and sockets",
+    },
+    "हाउस वायरिंग में वायर के रंगों का मतलब": {
+        "title": "हाउस वायरिंग में वायर के रंगों का मतलब क्या होता है?",
+        "hook": "घर की वायरिंग में लाल, काली और हरी वायर का क्या मतलब है?",
+        "answer": (
+            "लाल, पीली या नीली वायर फेज़ यानी लाइव करंट के लिए होती है। "
+            "काली वायर न्यूट्रल होती है जो सर्किट पूरा करती है। "
+            "वहीं हरी या पीली-हरी धारी वाली वायर अर्थिंग के लिए लगाई जाती है ताकि करंट से सुरक्षा मिले।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: मरम्मत करते समय कभी केवल रंग देखकर तार न पकड़ें, टेस्टर से ज़रूर जांचें।"
+        ),
+        "wiki_query": "Electrical wiring",
+    },
+    "इन्वर्टर बार बार बीप क्यों करता है": {
+        "title": "इन्वर्टर बार बार बीप क्यों करता है? मतलब और समाधान",
+        "hook": "आपका इन्वर्टर बार बार बीप की आवाज़ क्यों कर रहा है?",
+        "answer": (
+            "यह आम तौर पर लो बैटरी, ओवरलोड, या ओवरहीटिंग का संकेत होता है। "
+            "लगातार बीप आए तो इन्वर्टर पर कोई भारी उपकरण जैसे आयरन या मिक्सर चल रहा हो सकता है। "
+            "अगर बैटरी जल्दी खाली हो रही हो, तो उसका पानी और टर्मिनल की सफ़ाई जांचें।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: इन्वर्टर के पीछे के हवा निकलने वाले पंखे को कभी कपड़े या दीवार से न ढकें।"
+        ),
+        "wiki_query": "Power inverter",
+    },
+    "सीरीज टेस्ट लैंप क्या होता है": {
+        "title": "सीरीज टेस्ट लैंप क्या होता है? इलेक्ट्रीशियन का बेस्ट टूल",
+        "hook": "हर इलेक्ट्रीशियन के पास सीरीज टेस्ट लैंप क्यों होता है?",
+        "answer": (
+            "सीरीज टेस्ट लैंप एक सौ वाट के बल्ब और दो वायर से बना आसान जांच उपकरण है। "
+            "यह बिना MCB गिराए पंखे, मोटर, गीज़र या वायर में शॉर्ट सर्किट और ओपन फॉल्ट "
+            "पकड़ने के काम आता है। अगर बल्ब तेज़ जले तो उपकरण में शॉर्ट सर्किट है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: सीरीज लैंप से टेस्ट करते समय उपकरण की धातु बॉडी को हाथ से बिल्कुल न छुएं।"
+        ),
+        "wiki_query": "Test light",
+    },
+    "फ्यूज उड़ जाए तो सही तरीका क्या है": {
+        "title": "फ्यूज उड़ जाए तो सही तरीका क्या है? ये गलती न करें",
+        "hook": "अचानक फ्यूज उड़ जाए तो उसे ठीक करने का सही तरीका क्या है?",
+        "answer": (
+            "सबसे पहले यह पता करें कि फ्यूज ओवरलोड या शॉर्ट सर्किट किस वजह से उड़ा है। "
+            "फिर हमेशा सही रेटिंग का फ्यूज वायर ही लगाएं। "
+            "मोटा तार, कील या एल्युमिनियम फॉयल लगाने से वायरिंग जल सकती है और आग लग सकती है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: पुराने फ्यूज की जगह हो सके तो MCB लगवाएं ताकि सुरक्षा ज़्यादा मज़बूत हो।"
+        ),
+        "wiki_query": "Fuse (electrical)",
+    },
+    "फ्रिज में हल्का झटका क्यों लगता है": {
+        "title": "फ्रिज में हल्का झटका क्यों लगता है? असली वजह जानें",
+        "hook": "फ्रिज का दरवाज़ा छूते समय हल्का झटका क्यों लगता है?",
+        "answer": (
+            "जब फ्रिज के अंदर हल्का करंट लीक हो रहा हो और घर के सॉकेट में अर्थिंग न जुड़ी हो, "
+            "तो बॉडी छूने पर झटका महसूस होता है। कई बार फेज़ और न्यूट्रल के उल्टे कनेक्शन "
+            "या टू-पिन प्लग इस्तेमाल करने से भी यह समस्या आती है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: इसे अनदेखा न करें, नंगे पैर फ्रिज न छुएं और तुरंत अर्थिंग चेक कराएं।"
+        ),
+        "wiki_query": "Refrigerator",
+    },
+    "ढीले सॉकेट से क्या नुकसान होता है": {
+        "title": "ढीले सॉकेट से क्या नुकसान होता है? बड़ा खतरा समझें",
+        "hook": "ढीला सॉकेट घर के लिए कितना खतरनाक हो सकता है?",
+        "answer": (
+            "ढीले सॉकेट में प्लग ठीक से संपर्क नहीं बना पाता, जिससे लगातार स्पार्किंग और गर्मी पैदा होती है। "
+            "इससे प्लग पिघल सकता है, फ्रिज या चार्जर का सर्किट खराब हो सकता है, "
+            "और लंबे समय में शॉर्ट सर्किट से आग लगने का खतरा बढ़ जाता है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: अगर प्लग आसानी से खिसककर बाहर निकल आए, तो उस सॉकेट को तुरंत बदलवाएं।"
+        ),
+        "wiki_query": "AC power plugs and sockets",
+    },
+    "रेगुलेटर खराब होने पर क्या होता है": {
+        "title": "रेगुलेटर खराब होने पर क्या होता है? आसान पहचान",
+        "hook": "कैसे पता करें कि पंखे का रेगुलेटर खराब है?",
+        "answer": (
+            "अगर पंखा सिर्फ़ एक ही स्पीड पर चले, या बीच के नंबरों पर बिल्कुल बंद हो जाए, "
+            "तो रेगुलेटर खराब हो सकता है। नए इलेक्ट्रॉनिक रेगुलेटर अंदर के ट्रायक खराब होने पर "
+            "अचानक स्पीड घटा-बढ़ा सकते हैं या हल्की आवाज़ करने लगते हैं।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: खराब रेगुलेटर बदलते समय उसकी जगह सही वोल्ट और वाट रेटिंग वाला मॉडल ही लगाएं।"
+        ),
+        "wiki_query": "Ceiling fan",
+    },
+    "स्टेबलाइज़र कहाँ लगाना ज़रूरी होता है": {
+        "title": "स्टेबलाइज़र कहाँ लगाना ज़रूरी होता है? जानें सही जानकारी",
+        "hook": "घर के किन उपकरणों में स्टेबलाइज़र लगाना ज़रूरी है?",
+        "answer": (
+            "जिन जगहों पर वोल्टेज बार बार कम या ज़्यादा होता है, वहाँ AC, टीवी, "
+            "और पुराने मॉडल के फ्रिज के लिए स्टेबलाइज़र बहुत ज़रूरी है। "
+            "यह बाहर से आते गलत वोल्टेज को संतुलित करके मोटर और सर्किट बोर्ड को जलने से बचाता है।"
+        ),
+        "safety_tip": (
+            "सेफ्टी टिप: हमेशा उपकरण के लोड के अनुसार सही KVA क्षमता वाला स्टेबलाइज़र ही चुनें।"
+        ),
+        "wiki_query": "Voltage regulator",
+    },
+}
 
 
-def _split_hindi_sentences(text: str) -> List[str]:
-    """Split Hindi prose into clean sentences ending with danda/period."""
-    raw = re.split(r"(?<=[।!?])\s+", text)
-    sentences: List[str] = []
-    for s in raw:
-        s = s.strip()
-        if len(s.split()) < 4:
-            continue
-        if not s.endswith(("।", "!", "?")):
-            s = s.rstrip(".") + "।"
-        sentences.append(s)
-    return sentences
-
-
-def _is_wiki_relevant(topic: str, page_title: str, extract: str) -> bool:
-    """Reject unrelated Wikipedia search hits (e.g., actor bios for generic topics)."""
-    stop_words = {
-        "का", "की", "के", "को", "में", "से", "पर", "और", "है", "हैं", "था", "थी",
-        "थे", "क्या", "होता", "होती", "कैसे", "क्यों", "ज़रूरी", "जरूरी", "रोचक",
-        "तथ्य", "इतिहास", "कहानी", "रहस्य", "विचार", "लिए", "हमारे", "दुनिया",
-        "सबसे", "बड़ा", "बड़ी", "तेज़", "तेज", "अद्भुत", "बारे", "अच्छी", "अच्छा",
-        "सफलता", "आदतें", "आदत", "जीवन", "तरीके", "उपाय", "फायदे", "नुकसान",
-        "शरीर", "भारत", "कार्यक्रम", "लोग", "समय", "काम", "बातें", "चीजें",
-    }
-    keywords = [
-        w.strip(".,!?;:\"'()")
-        for w in re.split(r"\s+", topic.strip())
-        if len(w.strip(".,!?;:\"'()")) >= 2 and w.strip(".,!?;:\"'()") not in stop_words
-    ]
-    if not keywords:
-        return False
-
-    title_low = page_title.lower()
-    # Direct match: at least one meaningful topic keyword appears in the article title
-    if any(kw.lower() in title_low for kw in keywords):
-        return True
-
-    # Secondary match: at least two distinct topic keywords appear in the intro extract
-    intro_low = extract[:400].lower()
-    matched = sum(1 for kw in set(keywords) if kw.lower() in intro_low)
-    return matched >= 2
-
-
-def _extract_wiki_keywords(topic: str) -> List[str]:
-    """Build fallback search queries from a Hindi topic phrase."""
-    stop_words = {
-        "का", "की", "के", "को", "में", "से", "पर", "और", "है", "हैं", "था", "थी",
-        "थे", "क्या", "होता", "होती", "कैसे", "क्यों", "ज़रूरी", "जरूरी", "रोचक",
-        "तथ्य", "इतिहास", "कहानी", "रहस्य", "विचार", "लिए", "हमारे", "दुनिया",
-        "सबसे", "बड़ा", "बड़ी", "तेज़", "तेज", "अद्भुत", "बारे",
-    }
-    queries = [topic.strip()]
-    words = [w for w in re.split(r"\s+", topic.strip()) if len(w) > 1 and w not in stop_words]
-    if words:
-        joined = " ".join(words)
-        if joined != topic.strip():
-            queries.append(joined)
-        if len(words) >= 2:
-            queries.append(" ".join(words[:2]))
-    return queries
-
-
-def _fetch_hindi_wiki(topic: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
-    """Return (page_title, clean_extract, image_url) from Hindi Wikipedia."""
-    headers = {"User-Agent": USER_AGENT}
-
-    for query in _extract_wiki_keywords(topic):
-        try:
-            search_resp = requests.get(
-                HI_WIKI_API,
-                params={
-                    "action": "query",
-                    "list": "search",
-                    "srsearch": query,
-                    "srlimit": 3,
-                    "format": "json",
-                    "utf8": 1,
-                },
-                headers=headers,
-                timeout=REQUEST_TIMEOUT,
-            )
-            search_resp.raise_for_status()
-            results = search_resp.json().get("query", {}).get("search", [])
-            if not results:
-                continue
-
-            for item in results:
-                page_title = item["title"]
-                detail_resp = requests.get(
-                    HI_WIKI_API,
-                    params={
-                        "action": "query",
-                        "prop": "extracts|pageimages",
-                        "titles": page_title,
-                        "exintro": 1,
-                        "explaintext": 1,
-                        "piprop": "original|thumbnail",
-                        "pithumbsize": 1600,
-                        "format": "json",
-                        "utf8": 1,
-                    },
-                    headers=headers,
-                    timeout=REQUEST_TIMEOUT,
-                )
-                detail_resp.raise_for_status()
-                pages = detail_resp.json().get("query", {}).get("pages", {})
-                if not pages:
-                    continue
-
-                page = next(iter(pages.values()))
-                extract = _clean_text(page.get("extract", ""))
-                if len(extract.split()) < 25:
-                    continue
-                if not _is_wiki_relevant(topic, page_title, extract):
-                    continue
-
-                # Prefer high-res thumbnail/original if it is a usable photo format.
-                image_url = None
-                thumb = page.get("thumbnail", {})
-                orig = page.get("original", {})
-                for candidate in (thumb.get("source"), orig.get("source")):
-                    if candidate and urlparse(candidate).path.lower().endswith(
-                        (".jpg", ".jpeg", ".png", ".webp")
-                    ):
-                        image_url = candidate
-                        break
-
-                return page_title, extract, image_url
-        except Exception:
-            continue
-
-    return None, None, None
-
-
-def _compose_from_wiki(topic: str, extract: str) -> str:
-    """Turn a Wikipedia extract into a tight ~40-second Hindi narration."""
-    intro = f"आइए जानते हैं {topic} से जुड़ी कुछ बेहद दिलचस्प बातें।"
-    outro = (
-        "उम्मीद है आपको यह जानकारी पसंद आई होगी। "
-        "ऐसी ही रोज़ाना हिंदी जानकारी के लिए वीडियो को लाइक करें और चैनल को सब्सक्राइब ज़रूर करें!"
-    )
-
-    reserved_words = len(intro.split()) + len(outro.split())
-    max_body_words = max(40, TARGET_MAX_WORDS - reserved_words)
-
-    sentences = _split_hindi_sentences(extract)
-    body_parts: List[str] = []
-    word_count = 0
-
-    for sentence in sentences:
-        s_words = len(sentence.split())
-        if body_parts and word_count + s_words > max_body_words:
-            break
-        # Skip overly long single sentence if we have nothing yet by trimming safely.
-        if not body_parts and s_words > max_body_words + 15:
-            trimmed = " ".join(sentence.split()[:max_body_words]).rstrip(",;") + "।"
-            body_parts.append(trimmed)
-            word_count += len(trimmed.split())
-            break
-        body_parts.append(sentence)
-        word_count += s_words
-        if word_count >= TARGET_MIN_WORDS - reserved_words and len(body_parts) >= 2:
-            break
-
-    if not body_parts:
-        return _compose_fallback_script(topic)
-
-    # Pad slightly if the wiki intro was very short.
-    if reserved_words + word_count < TARGET_MIN_WORDS:
-        filler = (
-            f"यही वजह है कि {topic} आज भी लोगों के लिए जिज्ञासा और सीखने का एक महत्वपूर्ण विषय बना हुआ है।"
+def _fetch_en_wiki_photo(query: str) -> Optional[str]:
+    """Fetch a relevant high-res photo URL from English Wikipedia (free, no key)."""
+    if not query:
+        return None
+    try:
+        resp = requests.get(
+            EN_WIKI_API,
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": query,
+                "gsrlimit": 1,
+                "prop": "pageimages",
+                "piprop": "thumbnail|original",
+                "pithumbsize": 1600,
+                "format": "json",
+            },
+            headers={"User-Agent": USER_AGENT},
+            timeout=REQUEST_TIMEOUT,
         )
-        body_parts.append(filler)
+        resp.raise_for_status()
+        pages = resp.json().get("query", {}).get("pages", {})
+        if not pages:
+            return None
+        page = next(iter(pages.values()))
+        for key in ("thumbnail", "original"):
+            url = page.get(key, {}).get("source")
+            if url and urlparse(url).path.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+                return url
+    except Exception:
+        return None
+    return None
 
-    return " ".join([intro, *body_parts, outro])
+
+def _build_title(topic: str, custom_title: Optional[str] = None) -> str:
+    """Return a clean Hindi YouTube title within the 100-character limit."""
+    if custom_title:
+        return custom_title.strip()[:100]
+    t = topic.strip().rstrip("?.।")
+    candidate = f"{t}? असली वजह और जानकारी"
+    if len(candidate) <= 100:
+        return candidate
+    return t[:97].rstrip() + "..."
 
 
-def _compose_fallback_script(topic: str) -> str:
-    """Generate a natural ~40-second Hindi script when Wikipedia has no match."""
-    t = topic.strip()
-    if any(k in t for k in ("विचार", "सफलता", "मोटिवेशन", "जीवन", "आदत", "लक्ष्य")):
-        return (
-            f"क्या आप जानते हैं कि {t} आपकी सोच और जीवन को एक नई दिशा दे सकते हैं? "
-            "हर बड़े बदलाव की शुरुआत एक छोटे से सही कदम से होती है। "
-            "जब हम रोज़ अपने लक्ष्य पर थोड़ा-थोड़ा ध्यान देते हैं, तो कठिन से कठिन रास्ता भी आसान लगने लगता है। "
-            "असफलता से घबराने के बजाय उससे सीखना ही असली समझदारी है। "
-            "खुद पर भरोसा रखें, मेहनत जारी रखें, और सकारात्मक सोच के साथ आगे बढ़ें। "
-            "ऐसी ही प्रेरणादायक हिंदी वीडियो के लिए लाइक करें और चैनल को सब्सक्राइब ज़रूर करें!"
-        )
-    if any(k in t for k in ("नींद", "स्वास्थ्य", "शरीर", "सेहत", "योग", "भोजन", "दिमाग")):
-        return (
-            f"क्या आपने कभी सोचा है कि {t} हमारी रोज़मर्रा की ज़िंदगी में कितनी बड़ी भूमिका निभाता है? "
-            "हमारा शरीर और दिमाग एक बेहतरीन मशीन की तरह काम करते हैं, जिसे सही देखभाल और समय पर आराम की ज़रूरत होती है। "
-            "जब हम इसे संतुलित दिनचर्या, पर्याप्त पानी और सही पोषण देते हैं, तो हमारी याददाश्त, ऊर्जा और एकाग्रता तेज़ी से बढ़ती है। "
-            "छोटी-छोटी अच्छी आदतें ही लंबे समय तक स्वस्थ रहने का सबसे बड़ा राज़ हैं। "
-            "अगर यह जानकारी उपयोगी लगी हो, तो वीडियो को लाइक करें और चैनल को सब्सक्राइब ज़रूर करें!"
-        )
-    if any(k in t for k in ("अंतरिक्ष", "ग्रह", "तारा", "सूर्य", "चंद्र", "ब्लैक", "विज्ञान", "इसरो")):
-        return (
-            f"क्या आप {t} के बारे में जानते हैं? विज्ञान और अंतरिक्ष की दुनिया अनगिनत रहस्यों से भरी हुई है। "
-            "हर खोज हमें यह समझाती है कि यह ब्रह्मांड कितना विशाल, अद्भुत और रोमांचक है। "
-            "वैज्ञानिक लगातार आधुनिक तकनीक और मिशनों की मदद से नए तथ्य सामने ला रहे हैं, "
-            "जिनसे हमें अपनी पृथ्वी और भविष्य को बेहतर ढंग से समझने में मदद मिलती है। "
-            f"यही कारण है कि {t} आज भी हर उम्र के लोगों को रोमांचित करता है। "
-            "ऐसी ही शानदार विज्ञान जानकारी के लिए वीडियो को लाइक करें और चैनल को सब्सक्राइब ज़रूर करें!"
-        )
-    if any(k in t for k in ("इतिहास", "गुफा", "किला", "ताजमहल", "भारत", "रेलवे", "कहानी")):
-        return (
-            f"आज हम जानेंगे {t} से जुड़ी कुछ बेहद खास बातें। "
-            "इतिहास सिर्फ़ पुरानी तारीख़ों का नाम नहीं है, बल्कि यह हमें हमारी संस्कृति, मेहनत और विरासत की झलक दिखाता है। "
-            "बीते समय के अद्भुत निर्माण, साहसिक फैसले और अनोखी परंपराएं आज भी हमें प्रेरित करती हैं। "
-            f"{t} जैसी कहानियां बताती हैं कि इंसान की कल्पना और लगन से क्या कुछ संभव है। "
-            "अपनी विरासत को जानना और उसे संजोए रखना हम सबके लिए गर्व की बात है। "
-            "ऐसी ही रोचक हिंदी जानकारी के लिए वीडियो को लाइक करें और चैनल को सब्सक्राइब ज़रूर करें!"
-        )
+def _build_description(topic: str, script: str) -> str:
+    """Create a helpful Hindi YouTube description for electrician videos."""
     return (
-        f"क्या आप {t} के बारे में यह दिलचस्प जानकारी जानते हैं? आइए आज इसी विषय को आसान शब्दों में समझते हैं। "
-        f"{t} एक ऐसा विषय है जिसके बारे में हर किसी को बुनियादी बातें पता होनी चाहिए। "
-        "जब हम चीज़ों को गहराई से और आसान उदाहरणों के साथ देखते हैं, तो वे न सिर्फ़ आसानी से याद रहती हैं, "
-        "बल्कि हमारा ज्ञान और नज़रिया भी और बेहतर होता है। "
-        "सीखने की कोई उम्र नहीं होती, हर दिन एक नई बात जानना ही सबसे बड़ी ताकत है। "
-        "अगर आपको यह वीडियो पसंद आया हो, तो लाइक करें, शेयर करें और चैनल को सब्सक्राइब ज़रूर करें!"
-    )
-
-
-def _build_title(topic: str) -> str:
-    """Create a clean, punchy YouTube title within the 100-char limit."""
-    suffix = " | रोचक जानकारी"
-    max_topic_len = 100 - len(suffix)
-    clean_topic = topic.strip()
-    if len(clean_topic) <= max_topic_len:
-        return f"{clean_topic}{suffix}"
-    return clean_topic[:97].rstrip() + "..."
-
-
-def _build_description(topic: str, script: str, source: str) -> str:
-    """Create an SEO-friendly Hindi YouTube description."""
-    source_line = (
-        "\n\nस्रोत: हिंदी विकिपीडिया (संपादित सारांश)" if source == "hindi_wikipedia" else ""
-    )
-    return (
-        f"{topic} के बारे में जानें सिर्फ़ 40 सेकंड में!\n\n"
-        f"{script}"
-        f"{source_line}\n\n"
-        "अगर वीडियो पसंद आए तो Like करें, Comment में अपना अगला topic लिखें, "
-        "और रोज़ाना ऐसी ही हिंदी जानकारी के लिए Channel को Subscribe ज़रूर करें!\n\n"
-        "#Hindi #Facts #Knowledge #Shorts #Education #AutoVideo"
+        f"{topic} — आम आदमी और नए इलेक्ट्रीशियन के लिए आसान हिंदी में पूरी जानकारी!\n\n"
+        f"{script}\n\n"
+        "⚠️ ज़रूरी सुरक्षा नियम: हमेशा बिजली का काम करने से पहले मेन स्विच बंद करें।\n\n"
+        "अगर यह जानकारी काम की लगी हो तो वीडियो को Like करें, "
+        "Comment में अगला सवाल पूछें, और रोज़ाना इलेक्ट्रीशियन टिप्स के लिए Subscribe ज़रूर करें!\n\n"
+        "#Electrician #Bijli #ElectricalSafety #Hindi #MCB #Earthing #HouseWiring #AutoVideo"
     )
 
 
 def _build_tags(topic: str) -> List[str]:
-    """Generate relevant Hindi + general YouTube tags."""
-    base_tags = [
+    """Generate relevant Hindi & electrician YouTube tags."""
+    tags = [
         topic.strip()[:40],
-        "Hindi Facts",
-        "रोचक तथ्य",
-        "Hindi Knowledge",
-        "General Knowledge Hindi",
-        "Education",
-        "India",
+        "Electrician Hindi",
+        "Electrical Safety",
+        "House Wiring Hindi",
+        "Bijli Ka Kaam",
+        "इलेक्ट्रीशियन",
+        "बिजली सुरक्षा",
+        "Home Electrical Tips",
+        "New Electrician",
     ]
-    # Add short meaningful keywords from the topic itself.
     for word in topic.split():
         clean = word.strip(".,!?;:\"'()")
-        if len(clean) >= 3 and clean not in base_tags:
-            base_tags.append(clean[:30])
-        if len(base_tags) >= 12:
+        if len(clean) >= 3 and clean not in tags:
+            tags.append(clean[:30])
+        if len(tags) >= 13:
             break
-    return base_tags
+    return tags
+
+
+def _generate_custom_electrician_script(topic: str) -> tuple[str, str, str]:
+    """Fallback Q&A + safety tip script for any custom electrician topic."""
+    t = topic.strip().rstrip("?.।")
+    hook = f"क्या आप जानते हैं — {t}?"
+    answer = (
+        f"आज हम {t} को आसान हिंदी में समझेंगे। "
+        "घर की बिजली से जुड़ा हर छोटा-बड़ा सवाल सुरक्षा के लिए बहुत मायने रखता है। "
+        "हमेशा सही रेटिंग की वायर, अच्छे ISI उपकरण और मज़बूत कनेक्शन का इस्तेमाल करें, "
+        "और बिना जांच के कोई भी तार या स्विच न बदलें।"
+    )
+    safety_tip = (
+        "सेफ्टी टिप: किसी भी तरह का स्पार्क, धुआँ या झटका महसूस हो तो तुरंत अनुभवी इलेक्ट्रीशियन से जांच कराएं।"
+    )
+    return hook, answer, safety_tip
 
 
 def generate_script(topic: str) -> ScriptResult:
-    """Generate a ~40-second Hindi script and YouTube metadata for `topic`."""
-    topic = topic.strip()
-    if not topic:
+    """Generate a ~40-second Hindi electrician Q&A script with mandatory safety line."""
+    clean_topic = topic.strip().rstrip("?.।")
+    if not clean_topic:
         raise ValueError("Topic khali nahi ho sakta.")
 
-    wiki_title, extract, image_url = _fetch_hindi_wiki(topic)
-    if extract:
-        script = _compose_from_wiki(topic, extract)
-        source = "hindi_wikipedia"
-        print(f"[Script] Hindi Wikipedia article mila: '{wiki_title}'")
-    else:
-        script = _compose_fallback_script(topic)
-        source = "template"
-        print("[Script] Wikipedia match nahi mila — built-in Hindi script generator use hua.")
+    entry = ELECTRICIAN_SCRIPTS.get(clean_topic)
+    if not entry:
+        # Try case-insensitive lookup in case user wrote lowercase mcb/rccb
+        for key, val in ELECTRICIAN_SCRIPTS.items():
+            if key.lower() == clean_topic.lower():
+                entry = val
+                clean_topic = key
+                break
 
-    word_count = len(script.split())
-    print(f"[Script] Total words: {word_count} (target ~40 sec narration)")
+    if entry:
+        hook = entry["hook"]
+        answer = entry["answer"]
+        safety_tip = entry["safety_tip"]
+        title = _build_title(clean_topic, entry.get("title"))
+        wiki_query = entry.get("wiki_query", "")
+        source = "electrician_library"
+        print(f"[Script] Electrician script mila: '{clean_topic}'")
+    else:
+        hook, answer, safety_tip = _generate_custom_electrician_script(clean_topic)
+        title = _build_title(clean_topic)
+        wiki_query = "Electrical wiring"
+        source = "electrician_template"
+        print("[Script] Custom topic — electrician Q&A template use hua.")
+
+    # Guarantee the mandatory safety line appears in EVERY video script.
+    if MANDATORY_SAFETY_LINE not in safety_tip:
+        safety_tip = f"{safety_tip.rstrip()} {MANDATORY_SAFETY_LINE}"
+
+    full_script = f"{hook} {answer} {safety_tip}"
+    image_url = _fetch_en_wiki_photo(wiki_query)
+
+    word_count = len(full_script.split())
+    print(f"[Script] Total words: {word_count} (Q&A + Safety Tip, ~35-42 sec)")
 
     return ScriptResult(
-        topic=topic,
-        title=_build_title(topic),
-        script=script,
-        description=_build_description(topic, script, source),
-        tags=_build_tags(topic),
+        topic=clean_topic,
+        title=title,
+        hook=hook,
+        script=full_script,
+        description=_build_description(clean_topic, full_script),
+        tags=_build_tags(clean_topic),
         image_url=image_url,
         source=source,
     )
