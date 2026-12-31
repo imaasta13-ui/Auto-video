@@ -508,9 +508,9 @@ def make_video(
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
     bg_path = prepare_background_image(topic, image_url, tmp_dir / "bg_photo.jpg")
-    overlay_path = create_title_overlay(topic, tmp_dir / "title_overlay.png"clips =("*.mp4"))
-        clips = sorted(Path("assets").glob("*.mp4"))
-        if clips:
+    overlay_path = create_title_overlay(topic, tmp_dir / "title_overlay.png")
+    clips = sorted(Path("assets").glob("*.mp4"))
+    if clips:
         seg = max(4.0, (audio_duration + 0.8) / len(clips))
         inputs = []
         parts = []
@@ -521,7 +521,6 @@ def make_video(
         bg_video = tmp_dir / "bg_video.mp4"
         subprocess.run(["ffmpeg", "-y", *inputs, "-filter_complex", filt, "-map", "[bgv]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(bg_video)], check=True)
         bg_path = bg_video
-
     # Add a tiny tail so narration never feels clipped abruptly.
     total_duration = audio_duration + 0.8
     total_frames = max(1, int(math.ceil(total_duration * FPS)))
