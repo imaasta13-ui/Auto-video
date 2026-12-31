@@ -11,7 +11,7 @@ from typing import Tuple
 import edge_tts
 
 DEFAULT_VOICE = "hi-IN-MadhurNeural"
-DEFAULT_RATE = "+0%"
+DEFAULT_RATE = "-8%"
 DEFAULT_VOLUME = "+0%"
 
 
