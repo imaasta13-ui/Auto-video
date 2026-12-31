@@ -509,6 +509,18 @@ def make_video(
 
     bg_path = prepare_background_image(topic, image_url, tmp_dir / "bg_photo.jpg")
     overlay_path = create_title_overlay(topic, tmp_dir / "title_overlay.png")
+        clips = sorted(Path("assets").glob("*.mp4"))
+    if clips:
+        seg = max(4.0, (audio_duration + 0.8) / len(clips))
+        inputs = []
+        parts = []
+        for i, c in enumerate(clips):
+            inputs += ["-stream_loop", "-1", "-i", str(c)]
+            parts.append(f"[{i}:v]scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps={FPS},trim=duration={seg:.2f},setpts=PTS-STARTPTS,setsar=1[v{i}]")
+        filt = ";".join(parts) + ";" + "".join(f"[v{i}]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=1:a=0[bgv]"
+        bg_video = tmp_dir / "bg_video.mp4"
+        subprocess.run(["ffmpeg", "-y", *inputs, "-filter_complex", filt, "-map", "[bgv]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(bg_video)], check=True)
+        bg_path = bg_video
 
     # Add a tiny tail so narration never feels clipped abruptly.
     total_duration = audio_duration + 0.8
@@ -518,11 +530,7 @@ def make_video(
 
     # Zoom the oversampled 2560x1440 photo smoothly, then overlay razor-sharp text.
     filter_complex = (
-        f"[0:v]scale={ZOOM_SOURCE_WIDTH}:{ZOOM_SOURCE_HEIGHT},"
-        f"zoompan=z='min(1.0+{zoom_step:.8f}*on,{MAX_ZOOM:.3f})':"
-        f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-        f"d={total_frames}:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={FPS},"
-        f"setsar=1[bg];"
+                f"[0:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps={FPS},setsar=1[bg];"
         f"[bg][1:v]overlay=0:0:format=auto,"
         f"fade=t=in:st=0:d=0.4,"
         f"fade=t=out:st={fade_out_start:.2f}:d=0.6,"
@@ -533,7 +541,7 @@ def make_video(
     cmd = [
         "ffmpeg",
         "-y",
-        "-i", str(bg_path),
+        "-stream_loop", "-1", "-i", str(bg_path),
         "-i", str(overlay_path),
         "-i", str(audio_p),
         "-filter_complex", filter_complex,
