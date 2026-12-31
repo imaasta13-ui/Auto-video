@@ -57,6 +57,7 @@ jobs:
           YOUTUBE_PRIVACY_STATUS: 'public'
           TTS_VOICE: 'hi-IN-MadhurNeural'
           BG_MODE: 'auto'
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
         run: |
           ARGS=()
           if [ "${{ inputs.dry_run }}" = "true" ]; then
