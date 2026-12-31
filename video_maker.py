@@ -529,8 +529,8 @@ def make_video(
 
     # Zoom the oversampled 2560x1440 photo smoothly, then overlay razor-sharp text.
     filter_complex = (
-                f"[0:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps={FPS},setsar=1[bg];"
-        f"[bg][1:v]overlay=0:0:format=auto,"
+                                f"[0:v]scale=1280:720,fps=30,settb=1/30[bg];"
+        f"[bg][1:v]overlay=0:0:enable='between(t,0,3.5)',format=auto,"
         f"fade=t=in:st=0:d=0.4,"
         f"fade=t=out:st={fade_out_start:.2f}:d=0.6,"
         f"format=yuv420p[vout];"
