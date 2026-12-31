@@ -508,9 +508,9 @@ def make_video(
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
     bg_path = prepare_background_image(topic, image_url, tmp_dir / "bg_photo.jpg")
-    overlay_path = create_title_overlay(topic, tmp_dir / "title_overlay.png")
+    overlay_path = create_title_overlay(topic, tmp_dir / "title_overlay.png"clips =("*.mp4"))
         clips = sorted(Path("assets").glob("*.mp4"))
-    if clips:
+        if clips:
         seg = max(4.0, (audio_duration + 0.8) / len(clips))
         inputs = []
         parts = []
